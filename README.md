@@ -83,6 +83,17 @@ The marker never reaches the model (the filter drops the payload history and
 the Gateway strips any stray marker). One marker per chat, on the first
 assistant message only.
 
+### Answer-only display (responses only)
+
+By default (`responses_answer_only: true`) Open WebUI keeps **only the answer**:
+no reasoning blocks, no tool cards. While a turn runs, a status line above the
+answer says what is happening now (thinking, which tool on what, Gateway status
+such as a provider wait); it hides when the answer text starts and when the turn
+ends. Text written around tool calls is joined into one message. The model loses
+nothing — on this path the Gateway reloads the transcript, tool calls included,
+from its session DB. Set `responses_answer_only: false` to get the cards back.
+Status lines are in Traditional Chinese (like the steer note).
+
 ---
 
 ## Setup
@@ -144,6 +155,7 @@ completions_handler.py       # /v1/chat/completions — history sanitize + forwa
 stream_enhance.py            # SSE transform: hermes.tool.progress → tool cards
 responses_handler.py         # /v1/responses — session continuity + tool results
 responses_session.py         # sid marker extract/inject (responses path only)
+responses_display.py         # responses: answer-only output + live status lines
 tool_history_format.py       # tool card → model-safe history (structured)
 tool_history_structured.py   # structured sanitizer (native tool roles)
 special_tags.py              # neutralize special tags in tool results

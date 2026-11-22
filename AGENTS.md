@@ -159,6 +159,7 @@ model/OWUI location changes.
 ```bash
 cd ~/hermes_tool_filter
 venv/bin/python -m pytest test_responses_session.py        # 35 tests, the marker logic
+venv/bin/python -m pytest test_responses_display.py        # answer-only display (any chunking, marker, resume)
 venv/bin/python -m py_compile *.py
 ```
 

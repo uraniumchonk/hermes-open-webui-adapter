@@ -6,6 +6,19 @@ and tags are cut from `main`.
 
 ## [Unreleased]
 
+### Added
+
+- **Responses: Open WebUI keeps the answer only** (`responses_answer_only`, default `true`).
+  Reasoning blocks and tool cards no longer pile up in the chat record. The stream Open WebUI
+  sees carries one assistant message (text from around tool calls joined with paragraph breaks);
+  while the turn runs, a status line says what happens now — thinking, `執行指令：…`,
+  `讀取 …`, `查看圖片 …`, Gateway `hermes.status` text — and hides when the answer starts and
+  when the turn ends. The model's context is untouched: the Gateway reloads the transcript from
+  its session DB. The rewrite runs after run-id capture and sid-marker injection (the marker stays
+  in the answer, and is carried over if it only reached the final item), handles any chunking,
+  and also covers the Stop-hold resume stream and non-streaming responses. Set
+  `responses_answer_only: false` for the previous cards.
+
 ## [1.2.1] - 2026-11-11
 
 ### Changed

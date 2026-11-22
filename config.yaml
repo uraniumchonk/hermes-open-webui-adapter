@@ -34,6 +34,13 @@ tool_history_format: "structured"
 enable_history_sanitization: true
 sanitization_result_max_length: 20000
 
+# ── /v1/responses：Open WebUI 對話紀錄只留回答 ────────────
+# true（預設）：思考區塊、工具卡片不進 Open WebUI 紀錄；回合進行中改用一行即時狀態列
+#   （思考中… / 執行指令：… / 讀取 … ），回答開始出字或回合結束就收起來。
+#   模型不受影響：這條路徑 Gateway 從 session DB 載入完整對話（含 tool calls）。
+# false：照舊把 reasoning / function_call / 結果卡片顯示出來。
+responses_answer_only: true
+
 # ── 預設 / 很少改 ─────────────────────────────────────────
 bind_host: "0.0.0.0"
 bind_port: 9099

@@ -75,6 +75,14 @@ filter 用輕量 session marker 解決：
 marker 不會到模型（filter 丟掉 payload 歷史、Gateway 端再剝離殘留）。
 每個 chat 只有一顆，在第一則 assistant 訊息。
 
+### 只留回答（responses 專用）
+
+預設（`responses_answer_only: true`）Open WebUI 的對話紀錄**只留回答**：沒有思考區塊、
+沒有工具卡片。回合進行中，回答上方有一行狀態說明現在在做什麼（思考中、哪個工具在處理
+什麼、Gateway 狀態例如等待模型）；回答開始出字、或回合結束時就收起來。工具呼叫前後的
+文字合成同一則訊息。模型不會因此失憶——這條路徑上 Gateway 從 session DB 重新載入完整
+對話（含 tool calls）。要恢復卡片顯示，設 `responses_answer_only: false`。
+
 ---
 
 ## 安裝
@@ -134,6 +142,7 @@ completions_handler.py       # /v1/chat/completions — history sanitize + 轉�
 stream_enhance.py            # SSE 轉換：hermes.tool.progress → tool card
 responses_handler.py         # /v1/responses — session 續接 + tool results
 responses_session.py         # sid marker 提取/注入（responses 專用）
+responses_display.py         # responses：只留回答 + 即時狀態列
 tool_history_format.py       # tool card → 模型安全 history（structured）
 tool_history_structured.py   # structured sanitizer（原生 tool role）
 special_tags.py              # neutralize tool result 內的特殊標籤

@@ -27,6 +27,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import run_control
+from responses_display import AnswerOnlyStream, answer_only_response
 from responses_session import (
     extract_session_id,
     inject_marker_into_blocking_response,
@@ -354,15 +355,17 @@ async def _handle_post_responses(
     # (first turn). Continuation turns already have the first assistant's
     # marker — re-embedding would clutter every message.
     should_embed = sid is None
+    # Open WebUI keeps the answer only; thinking / tool calls show as live status lines.
+    answer_only = bool(config.get("responses_answer_only", True))
 
     if stream_flag:
         return await _stream_responses(
             upstream_url, fwd_headers, body, model, sse_mode,
-            should_embed=should_embed,
+            should_embed=should_embed, answer_only=answer_only,
         )
     else:
         return await _blocking_responses(
-            upstream_url, fwd_headers, body, should_embed=should_embed
+            upstream_url, fwd_headers, body, should_embed=should_embed, answer_only=answer_only,
         )
 
 
@@ -458,6 +461,7 @@ async def _blocking_responses(
     fwd_headers: Dict[str, str],
     body: bytes,
     should_embed: bool = True,
+    answer_only: bool = True,
 ) -> JSONResponse:
     """
     非串流模式：等待完整回應後再回傳。
@@ -488,6 +492,8 @@ async def _blocking_responses(
                     logger.info(
                         f"[responses-session] Marker embedded (blocking): sid={out_sid[:12]}…"
                     )
+            if answer_only and resp.status == 200 and isinstance(resp_body, dict):
+                answer_only_response(resp_body)
             return JSONResponse(content=resp_body, status_code=resp.status)
 
 
@@ -498,12 +504,15 @@ async def _stream_responses(
     model: str,
     sse_mode: str,
     should_embed: bool = True,
+    answer_only: bool = True,
 ) -> StreamingResponse:
     """
     串流模式：SSE passthrough 或轉換。
     
     當 sse_mode="passthrough" 時，直接透傳 Responses SSE 事件。
     當 sse_mode="convert" 時，將 Responses SSE 轉為 Chat Completions SSE。
+    passthrough + answer_only：Open WebUI 只收到回答；推理與工具呼叫變成即時狀態列
+    （responses_display.AnswerOnlyStream）。
     """
     completion_id = f"chatcmpl-{int(time.time()*1000)}"
     created_ts = int(time.time())
@@ -545,6 +554,7 @@ async def _stream_responses(
         local_sess = aiohttp.ClientSession(timeout=timeout, read_bufsize=524288)
         resp = None
         handed_off = False
+        display: Optional[AnswerOnlyStream] = None
         try:
             resp = await local_sess.post(
                 upstream_url, data=body, headers=fwd_headers
@@ -567,12 +577,22 @@ async def _stream_responses(
                 if should_embed and out_sid and resp.status == 200:
                     # Frame-level passthrough with marker injection
                     # (last delta + done text + completed envelope).
-                    async for chunk in _tracked(stream_with_marker(resp, out_sid)):
-                        yield chunk
+                    source = _tracked(stream_with_marker(resp, out_sid))
                 else:
                     # 直接透傳 SSE 事件（Open WebUI 能處理原生 Responses SSE）
-                    async for chunk in _tracked(resp.content):
-                        yield chunk
+                    source = _tracked(resp.content)
+                # The display rewrite runs last: the run id and the marker are taken from / put
+                # into the upstream frames first, and the marker then rides in the answer text.
+                display = AnswerOnlyStream() if answer_only and resp.status == 200 else None
+                async for chunk in source:
+                    out = display.feed(bytes(chunk)) if display is not None else bytes(chunk)
+                    if out:
+                        yield out
+                if display is not None:
+                    tail = display.close()
+                    display = None
+                    if tail:
+                        yield tail
             else:
                 # 轉換模式：將 Responses SSE 轉為 Chat Completions SSE
                 async for chunk in _stream_and_convert(
@@ -604,6 +624,8 @@ async def _stream_responses(
             raise
         except Exception as e:
             logger.error(f"[responses] Streaming error: {type(e).__name__}: {e}")
+            if display is not None:
+                yield display.close()  # do not leave a status line spinning above the error
             yield b'data: {"error":{"message":"Internal proxy error","type":"proxy_error"}}\n\n'
         finally:
             if not handed_off:

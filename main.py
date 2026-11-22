@@ -32,6 +32,7 @@ from runtime import (
 )
 from completions_handler import handle_completions_request
 from responses_handler import handle_responses_request
+from responses_display import AnswerOnlyStream
 import responses_session
 import run_control
 
@@ -95,8 +96,16 @@ async def _resume_stream(queue, prelude: bytes, route: str):
     ``prelude`` opens a response the client can attach to (the upstream's own ``response.created``
     went out on the connection the user already closed). Everything after that is upstream's own
     bytes, including its terminal event, so the client ends the answer at the right moment.
+    On the responses route with ``responses_answer_only`` the frames go through the same display
+    rewrite as a normal answer (it also drops upstream's second ``response.created``).
     """
-    yield prelude
+    display = (AnswerOnlyStream() if route == "responses" and CONFIG.get("responses_answer_only", True)
+               else None)
+
+    def out(data: bytes) -> bytes:
+        return display.feed(data) if display is not None else data
+
+    yield out(prelude)
     while True:
         try:
             chunk = await asyncio.wait_for(queue.get(), timeout=10.0)
@@ -107,11 +116,17 @@ async def _resume_stream(queue, prelude: bytes, route: str):
             continue
         if chunk is None:
             break
-        if route == "responses" and len(chunk) < 900 and (
+        if display is None and route == "responses" and len(chunk) < 900 and (
             b"event: response.created" in chunk or b"event: response.in_progress" in chunk
         ):
             continue  # the prelude already opened this response
-        yield chunk
+        data = out(chunk)
+        if data:
+            yield data
+    if display is not None:
+        tail = display.close()
+        if tail:
+            yield tail
 
 
 async def _maybe_steer(req_json: dict, fwd_headers: dict, route: str, sess):
