@@ -477,7 +477,7 @@ async def _blocking_responses(
         async with local_sess.post(
             upstream_url, data=body, headers=fwd_headers
         ) as resp:
-            resp_body = await resp.json()
+            resp_body = await _read_json_body(resp)
             logger.info(
                 f"[responses] Non-streaming response received, "
                 f"status={resp.status}, output_items={len(resp_body.get('output', []))}"
@@ -735,14 +735,28 @@ async def _stream_and_convert(
             last_heartbeat = time.monotonic()
 
 
+async def _read_json_body(resp: aiohttp.ClientResponse) -> Any:
+    """Read the upstream body as JSON. A non-JSON body (HTML error page, empty 4xx/5xx)
+    would otherwise raise ContentTypeError/JSONDecodeError up to FastAPI and surface
+    as a 500 that hides the real upstream status."""
+    body = await resp.text()
+    try:
+        return json.loads(body) if body else {}
+    except json.JSONDecodeError:
+        return {"error": {"message": "Upstream returned a non-JSON body", "type": "upstream_error",
+                          "upstream_status": resp.status, "body": body[:2000]}}
+
+
 async def _handle_get_response(
     upstream_url: str,
     fwd_headers: Dict[str, str],
     sess: aiohttp.ClientSession,
 ) -> JSONResponse:
     """處理 GET /v1/responses/{id}"""
-    async with sess.get(upstream_url, headers=fwd_headers) as resp:
-        resp_body = await resp.json()
+    # The shared session has no read timeout; bound these metadata lookups per request.
+    timeout = aiohttp.ClientTimeout(total=60, connect=10, sock_read=60)
+    async with sess.get(upstream_url, headers=fwd_headers, timeout=timeout) as resp:
+        resp_body = await _read_json_body(resp)
         return JSONResponse(content=resp_body, status_code=resp.status)
 
 
@@ -752,6 +766,7 @@ async def _handle_delete_response(
     sess: aiohttp.ClientSession,
 ) -> JSONResponse:
     """處理 DELETE /v1/responses/{id}"""
-    async with sess.delete(upstream_url, headers=fwd_headers) as resp:
-        resp_body = await resp.json()
+    timeout = aiohttp.ClientTimeout(total=60, connect=10, sock_read=60)
+    async with sess.delete(upstream_url, headers=fwd_headers, timeout=timeout) as resp:
+        resp_body = await _read_json_body(resp)
         return JSONResponse(content=resp_body, status_code=resp.status)
