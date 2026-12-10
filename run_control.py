@@ -218,6 +218,8 @@ async def steer_active(key: Optional[str], text: str, sess: Optional[aiohttp.Cli
         return False
     # The user's own follow-up took over this turn: do not hard-stop it out from under them.
     record["stop_pending"] = False
+    # grace_stop's last deadline must not end (or stop) a turn the user steered into after it armed.
+    record["steers"] = record.get("steers", 0) + 1
     logger.info(f"[run-control] steered {record['run_id']} with {len(text)} chars")
     return True
 
@@ -308,6 +310,14 @@ async def grace_stop(key: Optional[str], upstream_resp, sess: Optional[aiohttp.C
     logger.info(f"[run-control] stop held for {run_id}: {grace:.0f}s window for a follow-up message")
 
     deadline = time.monotonic() + grace
+    # Second and final deadline, armed once the grace window closes (in both arms of the
+    # branch below — a stop that was refused AND a superseding run taking over: either way
+    # an alive-but-mute upstream would otherwise pin the drain loop forever). If the gateway
+    # refused the stop (or the network ate it) and the upstream is alive-but-mute, no EOF
+    # ever arrives, socket pinned forever.
+    hard_deadline = None
+    steers_at_arm = 0
+    stop_sent = False
     content = getattr(upstream_resp, "content", None)
     while content is not None:
         try:
@@ -327,12 +337,35 @@ async def grace_stop(key: Optional[str], upstream_resp, sess: Optional[aiohttp.C
         if content.at_eof():
             logger.info(f"[run-control] {run_id} finished on its own during the hold")
             break
-        if record.get("stop_pending") and time.monotonic() >= deadline:
+        now = time.monotonic()
+        if hard_deadline is not None and record.get("steers", 0) != steers_at_arm:
+            # The user's follow-up steered into this run after the failed stop: they are reading
+            # this stream now, so drain it to its end as before instead of cutting it (or stopping it).
+            logger.info(f"[run-control] {run_id} was steered after the failed stop — draining to its end")
+            hard_deadline = None
+        if hard_deadline is not None and now >= hard_deadline:
+            # The stop did not settle the stream within another full grace window. Retry the
+            # stop only if it never went out AND this run is still the recorded active one
+            # (never a newer follow-up run — see the 2026-11-11 incident note below), then
+            # force the held socket closed either way.
+            if not stop_sent:
+                current = active_run(key)
+                if current is not None and current.get("run_id") == run_id:
+                    logger.warning(f"[run-control] {run_id} still draining {grace:.0f}s after a failed stop — retrying stop, then forcing close")
+                    await stop_active(key, sess)
+                else:
+                    logger.warning(f"[run-control] {run_id} held stream never ended — forcing close")
+            else:
+                logger.warning(f"[run-control] {run_id} stream did not end after the hard stop — forcing close")
+            break
+        if record.get("stop_pending") and now >= deadline:
             record["stop_pending"] = False
             current = active_run(key)
             if current is not None and current.get("run_id") == run_id:
                 logger.info(f"[run-control] {run_id} nobody took over in {grace:.0f}s — hard stop")
-                await stop_active(key, sess)
+                stop_sent = await stop_active(key, sess)
+                if not stop_sent:
+                    logger.warning(f"[run-control] hard stop of {run_id} failed — one retry at +{grace:.0f}s")
             else:
                 # Another turn took over this conversation while we held (a follow-up that could
                 # not be steered became a fresh run). Stopping "whatever is active now" would kill
@@ -343,12 +376,22 @@ async def grace_stop(key: Optional[str], upstream_resp, sess: Optional[aiohttp.C
                     f"[run-control] {run_id} is no longer the active run for this conversation; "
                     f"leaving the new one alone"
                 )
+            hard_deadline = deadline + grace
+            steers_at_arm = record.get("steers", 0)
             # Fall through: keep draining until EOF so the gateway's SSE writes never block.
     if queue is not None:
-        try:
-            queue.put_nowait(None)  # end-of-stream marker for whoever attached
-        except asyncio.QueueFull:
-            pass
+        # The end-of-stream marker must reach whoever attached (_resume_stream would loop on
+        # keepalives forever without it). When the queue is full, drop the stalled consumer's
+        # oldest chunk rather than losing the marker.
+        while True:
+            try:
+                queue.put_nowait(None)  # end-of-stream marker for whoever attached
+                break
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
     record["holding"] = False
     # The run is either finished or was hard-stopped above; leaving the record behind makes the
     # next request think this conversation is still live and waste a steer round-trip on a 409.

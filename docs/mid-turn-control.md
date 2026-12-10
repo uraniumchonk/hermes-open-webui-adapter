@@ -82,6 +82,14 @@ it to `run_control.grace_stop` and marks the conversation record `holding = true
 - steering clears `stop_pending`, so a user who took over is never hard-stopped;
 - if nobody takes over before the window closes, the watcher sends `POST /v1/runs/{id}/stop` — and
   only if the recorded run id is still the active one;
+- once the window has closed (stop sent, stop refused, or another run took over) a second deadline
+  one more `stop_grace_seconds` later bounds the drain: an alive-but-mute upstream would otherwise
+  pin the socket forever. At that deadline a stop that never went out is retried once (same id
+  check), then the socket is closed. A follow-up that steers into the run after the window closed
+  disarms that deadline (`steers` counter on the record): the user is reading that stream, so it is
+  drained to its end as before, never cut or stopped;
+- the end-of-stream marker (`None`) always reaches `stream_queue`: if the queue is full, the
+  oldest chunk is dropped to make room;
 - when the watcher exits it clears the record (id-checked) and closes the socket.
 
 Whatever the answer had already emitted belongs to the connection the user closed; the follow-up
