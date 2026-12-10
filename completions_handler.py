@@ -176,6 +176,16 @@ async def handle_completions_request(
                 if run_id_box["id"] and conv_key and upstream_resp is not None:
                     try:
                         run_control.begin_hold(conv_key)  # synchronous: the follow-up may be 1 ms away
+                        # The grace watcher must be the ONLY reader of upstream_resp.content.
+                        # reader_task is still consuming the same stream through transform_stream:
+                        # two readers split the bytes (holes land inside SSE frames on the hold
+                        # queue), and reader_task then blocks forever on a queue nobody reads.
+                        if read_task is not None:
+                            read_task.cancel()
+                            try:
+                                await read_task
+                            except asyncio.CancelledError:
+                                pass
                         asyncio.create_task(run_control.grace_stop(conv_key, upstream_resp, sess))
                         handed_off = True
                     except Exception:
