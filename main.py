@@ -23,6 +23,7 @@ import json
 import time
 from typing import Optional
 
+import aiohttp
 from fastapi import FastAPI, Request
 from fastapi.responses import Response, JSONResponse, StreamingResponse
 
@@ -289,18 +290,27 @@ async def _passthrough(request, upstream_url, fwd_headers, body, sess):
     resp_body = b""
     resp_status = 502
     try:
+        # Same per-request cap as the completions non-streaming path (the shared session
+        # has none): a hung upstream would otherwise pin this client connection forever.
+        _timeout = aiohttp.ClientTimeout(total=3600, connect=10, sock_read=3600)
         async with sess.request(
-            method, upstream_url, data=body, headers=fwd_headers
+            method, upstream_url, data=body, headers=fwd_headers, timeout=_timeout
         ) as resp:
             resp_body = await resp.read()
             resp_status = resp.status
             try:
                 parsed = json.loads(resp_body) if resp_body else {}
-            except json.JSONDecodeError:
-                parsed = {}
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # Non-JSON upstream body (HTML error page, empty 4xx/5xx, or a body not
+                # even decodable as UTF-8): pass it through with its own content type
+                # instead of rewriting it to {} / answering a generic 502 that hides
+                # the real upstream failure.
+                return Response(content=resp_body, status_code=resp_status,
+                                media_type=resp.content_type)
             return JSONResponse(content=parsed, status_code=resp_status)
-    except Exception:
-        return Response(content=resp_body, status_code=resp_status)
+    except Exception as e:
+        logger.warning(f"[passthrough] {method} {upstream_url[:80]} failed: {type(e).__name__}: {e}")
+        return _proxy_error(502, "upstream_failure", "Internal proxy error")
 
 
 # ── Start background health dump task ──
